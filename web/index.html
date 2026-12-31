@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Fotodokumentation</title>
+  <meta name="description" content="Lav fotodokumentation som PDF direkte i browseren.">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="style.css">
+  <link rel="modulepreload" href="images.js">
+  <link rel="modulepreload" href="store.js">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <svg hidden>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 24 24"><path d="M5 9h14M5 15h14"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  </svg>
+
+  <header class="top">
+    <img src="logo.png" alt="" width="128" height="40">
+    <h1>Fotodokumentation</h1>
+  </header>
+
+  <main>
+    <section class="details" aria-label="Forside">
+      <label>Titel på forsiden
+        <input id="title" type="text" maxlength="80" autocomplete="off" placeholder="Fotodokumentation">
+      </label>
+      <label>Udført af
+        <input id="author" type="text" maxlength="80" autocomplete="name">
+      </label>
+    </section>
+
+    <label class="add" id="add">
+      <input id="files" type="file" accept="image/*" multiple>
+      <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+      <span><strong>Tilføj billeder</strong><small id="addHint">Billederne bliver på din enhed.</small></span>
+    </label>
+
+    <ol class="grid" id="grid"></ol>
+  </main>
+
+  <footer class="bar" id="bar" hidden>
+    <span id="count"></span>
+    <button type="button" class="quiet" id="clear">Ryd alle</button>
+    <button type="button" class="primary" id="make">Lav PDF</button>
+  </footer>
+
+  <div class="toast" id="toast" role="status" hidden><span></span><button type="button" hidden></button></div>
+
+  <dialog id="viewer" aria-label="Billede">
+    <button type="button" class="tool" data-close aria-label="Luk"><svg class="icon"><use href="#i-close"/></svg></button>
+    <img alt="">
+  </dialog>
+
+  <dialog id="done" aria-labelledby="doneTitle">
+    <h2 id="doneTitle">PDF'en er klar</h2>
+    <p id="doneInfo"></p>
+    <button type="button" class="primary" id="share">Del eller gem</button>
+    <a class="button" id="download">Hent PDF</a>
+    <button type="button" class="quiet" data-close>Luk</button>
+  </dialog>
+
+  <template id="card">
+    <li class="card">
+      <button type="button" class="photo"><img alt="" decoding="async"></button>
+      <div class="tools">
+        <span class="number"></span>
+        <button type="button" class="tool grip" data-act="grip" tabindex="-1" aria-hidden="true"><svg class="icon"><use href="#i-grip"/></svg></button>
+        <button type="button" class="tool" data-act="back"><svg class="icon"><use href="#i-back"/></svg></button>
+        <button type="button" class="tool" data-act="forward"><svg class="icon"><use href="#i-forward"/></svg></button>
+        <button type="button" class="tool" data-act="remove"><svg class="icon"><use href="#i-trash"/></svg></button>
+      </div>
+      <textarea rows="3" maxlength="500" placeholder="Beskrivelse"></textarea>
+    </li>
+  </template>
+</body>
+</html>
