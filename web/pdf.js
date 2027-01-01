@@ -1,33 +1,71 @@
 import { PDFDocument, PDFName, StandardFonts, TextAlignment, layoutMultilineText, rgb } from './vendor/pdf-lib.esm.min.js';
+import { render } from './images.js';
 
 // Mål i punkter (1/72 tomme), A4.
 const PAGE = [595.28, 841.89];
 const [W, H] = PAGE;
-const MARGIN_X = 30;
-const MARGIN_Y = 60;
-const COLUMNS = 2;
-const ROWS = 2;
-const IMAGE = 260;
-const FIELD_HEIGHT = 70;
+const MARGIN = 36;
+const TOP = H - 66;
+const BOTTOM = 40;
+const GAP = 16;
+const HEADING = 26;
+const META = 16; // linjen med nummer og tid
+const DPI = 300;
+const LAYOUTS = {
+  1: { columns: 1, rows: 1, field: 90 },
+  2: { columns: 1, rows: 2, field: 62 },
+  4: { columns: 2, rows: 2, field: 70 },
+  6: { columns: 2, rows: 3, field: 46 },
+};
 const FIELD_SIZES = [10, 9, 8, 7, 6, 5, 4];
-const BLACK = rgb(0, 0, 0);
+const INK = rgb(0.12, 0.125, 0.14);
+const MUTED = rgb(0.38, 0.4, 0.42);
+const LINE = rgb(0.78, 0.78, 0.76);
 
-const PER_PAGE = COLUMNS * ROWS;
-const STEP_X = W - 2 * MARGIN_X - IMAGE;
-const STEP_Y = H - 2 * MARGIN_Y - IMAGE - 60;
+const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
 
-export async function buildPdf({ title, author, items, onProgress = () => {} }) {
+export const formatDate = (iso) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Intl.DateTimeFormat('da-DK', { dateStyle: 'long' }).format(new Date(y, m - 1, d));
+};
+export const formatTaken = (iso) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)} kl. ${iso.slice(11, 16).replace(':', '.')}`;
+
+// Fordeler billeder på sider. En overskrift begynder altid en ny række og følger sit første billede.
+export function paginate(items, { columns, rows }) {
+  const pages = [];
+  let pending = [];
+  let row;
+  let number = 0;
+  for (const item of items) {
+    if ('heading' in item) {
+      if (item.heading.trim()) pending.push(oneLine(item.heading));
+      continue;
+    }
+    if (!row || row.cells.length === columns || pending.length) {
+      if (!pages.length || pages.at(-1).length === rows) pages.push([]);
+      row = { headings: pending, cells: [] };
+      pages.at(-1).push(row);
+      pending = [];
+    }
+    row.cells.push({ item, number: ++number });
+  }
+  return pages;
+}
+
+export async function buildPdf({ report, getImage, onProgress = () => {} }) {
+  const title = oneLine(report.title) || 'Fotodokumentation';
+  const layout = LAYOUTS[report.perPage] ?? LAYOUTS[4];
+  const pages = paginate(report.items, layout);
+  const total = pages.flat().reduce((n, row) => n + row.cells.length, 0);
+
   const doc = await PDFDocument.create();
   doc.setTitle(title, { showInWindowTitleBar: true });
-  doc.setAuthor(author);
+  doc.setAuthor(report.author);
   doc.setLanguage('da');
 
   const regular = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const logo = await doc.embedPng(await fetchBytes('./logo.png'));
-  const form = doc.getForm();
-  // Feltets skrift skal kunne findes af læseren, når teksten rettes bagefter.
-  form.acroForm.dict.set(PDFName.of('DR'), doc.context.obj({ Font: { [regular.name]: regular.ref } }));
 
   // Standardskrifterne mangler bl.a. Ω. Den fulde skrift er stor, så den hentes kun ved behov.
   let unicode;
@@ -36,55 +74,133 @@ export async function buildPdf({ title, author, items, onProgress = () => {} }) 
     unicode ??= loadUnicodeFont(doc);
     return unicode;
   };
-
-  const drawCentered = async (page, text, preferred, size, y) => {
+  // Skriver én linje og gør skriften mindre, hvis den ellers ikke kan være der.
+  const line = async (page, text, { x, y, size, width, font: preferred = regular, color = INK, align = 'left' }) => {
     const font = await fontFor(text, preferred);
-    const fitted = Math.min(size, (size * (W - 2 * MARGIN_X)) / font.widthOfTextAtSize(text, size));
-    page.drawText(text, { x: (W - font.widthOfTextAtSize(text, fitted)) / 2, y, size: fitted, font });
+    const fitted = Math.min(size, (size * width) / font.widthOfTextAtSize(text, size));
+    const used = font.widthOfTextAtSize(text, fitted);
+    page.drawText(text, { x: align === 'right' ? x + width - used : x, y, size: fitted, font, color });
+  };
+  const paragraph = async (page, text, box, sizes) => {
+    const font = await fontFor(text, regular);
+    const size = fitSize(text, font, box, sizes);
+    const { lines } = layoutText(text, font, size, box);
+    for (const l of lines) page.drawText(l.text, { x: l.x, y: l.y, size, font, color: INK });
   };
 
-  const cover = doc.addPage(PAGE);
-  const logoHeight = (314 * logo.height) / logo.width;
-  cover.drawImage(logo, { x: (W - 314) / 2, y: H / 2, width: 314, height: logoHeight });
-  await drawCentered(cover, title, bold, 24, H / 2 - 150);
-  const month = new Intl.DateTimeFormat('da-DK', { month: 'long', year: 'numeric' }).format(new Date());
-  await drawCentered(cover, `Rapport genereret ${month}`, regular, 16, H / 2 - 180);
-  if (author) await drawCentered(cover, author, regular, 16, H / 2 - 210);
+  await drawCover();
 
-  let page;
-  for (const [i, item] of items.entries()) {
-    const slot = i % PER_PAGE;
-    if (slot === 0) {
-      page = doc.addPage(PAGE);
-      page.drawImage(logo, { x: MARGIN_X, y: H - 40, width: 100, height: (100 * logo.height) / logo.width });
-      page.drawText('Fotodokumentation', { x: MARGIN_X + 110, y: H - 30, size: 12, font: bold });
-      const label = `Side ${doc.getPageCount()}`;
-      page.drawText(label, { x: W - MARGIN_X - regular.widthOfTextAtSize(label, 10), y: 15, size: 10, font: regular });
+  let form;
+  let done = 0;
+  for (const [p, rows] of pages.entries()) {
+    const page = doc.addPage(PAGE);
+    page.drawImage(logo, { x: MARGIN, y: H - 46, width: 80, height: (80 * logo.height) / logo.width });
+    await line(page, title, { x: MARGIN + 92, y: H - 39, size: 11, width: W - 2 * MARGIN - 92, font: bold });
+    await line(page, `Side ${p + 2} af ${pages.length + 1}`, { x: MARGIN, y: 18, size: 9, width: W - 2 * MARGIN, color: MUTED, align: 'right' });
+    if (report.caseNo.trim()) await line(page, `Sag ${oneLine(report.caseNo)}`, { x: MARGIN, y: 18, size: 9, width: 300, color: MUTED });
+
+    const headings = rows.reduce((n, row) => n + row.headings.length, 0);
+    const cellH = (TOP - BOTTOM - headings * HEADING - (layout.rows - 1) * GAP) / layout.rows;
+    const cellW = (W - 2 * MARGIN - (layout.columns - 1) * GAP) / layout.columns;
+    let y = TOP;
+    for (const row of rows) {
+      for (const heading of row.headings) {
+        await line(page, heading, { x: MARGIN, y: y - 14, size: 13, width: W - 2 * MARGIN, font: bold });
+        y -= HEADING;
+      }
+      const maxH = cellH - layout.field - META;
+      const images = [];
+      for (const { item } of row.cells) {
+        const jpeg = await render(await getImage(item.id), item, Math.ceil((Math.max(cellW, maxH) / 72) * DPI));
+        const image = await doc.embedJpg(await jpeg.arrayBuffer());
+        images.push({ image, ...image.scaleToFit(cellW, maxH) });
+        onProgress(++done, total);
+      }
+      // Rækken er kun så høj som sit højeste billede, så brede billeder ikke efterlader tomrum.
+      const rowH = Math.max(...images.map(({ height }) => height)) + META + layout.field;
+      for (const [c, cell] of row.cells.entries()) {
+        await drawCell(page, cell, images[c], { x: MARGIN + c * (cellW + GAP), y: y - rowH, width: cellW });
+      }
+      y -= rowH + GAP;
     }
-    const x = MARGIN_X + (slot % COLUMNS) * STEP_X;
-    const y = H - MARGIN_Y - IMAGE - Math.floor(slot / COLUMNS) * STEP_Y;
-
-    const image = await doc.embedJpg(await item.blob.arrayBuffer());
-    const { width, height } = image.scaleToFit(IMAGE, IMAGE);
-    page.drawImage(image, { x: x + (IMAGE - width) / 2, y: y + (IMAGE - height) / 2, width, height });
-    page.drawLine({ start: { x: x + 10, y: y - 15 }, end: { x: x + IMAGE - 10, y: y - 15 }, thickness: 1, color: BLACK });
-
-    const box = { x: x + 10, y: y - 20 - FIELD_HEIGHT, width: IMAGE - 20, height: FIELD_HEIGHT };
-    const text = item.description.trim();
-    const font = await fontFor(text, regular);
-    const field = form.createTextField(`comment_${i}`);
-    field.enableMultiline();
-    field.addToPage(page, { ...box, font: regular, textColor: BLACK, borderColor: rgb(0.5, 0.5, 0.5), backgroundColor: rgb(1, 1, 1), borderWidth: 1 });
-    field.setFontSize(fitSize(text, font, box));
-    if (text) field.setText(text);
-    field.updateAppearances(font);
-    if (font !== regular) field.acroField.setDefaultAppearance(`0 0 0 rg /${regular.name} ${fitSize(text, font, box)} Tf`);
-
-    onProgress(i + 1, items.length);
   }
 
   const bytes = await doc.save({ updateFieldAppearances: false });
   return new Blob([bytes], { type: 'application/pdf' });
+
+  async function drawCover() {
+    const page = doc.addPage(PAGE);
+    const left = 72;
+    const width = W - 2 * left;
+    page.drawImage(logo, { x: left, y: H - 190, width: 220, height: (220 * logo.height) / logo.width });
+
+    const titleFont = await fontFor(title, bold);
+    let size = 30;
+    let lines;
+    do {
+      ({ lines } = layoutMultilineText(title, { alignment: TextAlignment.Left, font: titleFont, fontSize: size, bounds: { x: 0, y: 0, width, height: 200 } }));
+      size -= 2;
+    } while (size > 14 && (lines.length > 3 || lines.some((l) => l.width > width)));
+    size += 2;
+    let y = H - 290;
+    for (const l of lines) {
+      page.drawText(l.text, { x: left, y, size, font: titleFont, color: INK });
+      y -= size * 1.2;
+    }
+    y -= 20;
+
+    const facts = [
+      ['Sted', report.place], ['Kunde', report.client], ['Sagsnummer', report.caseNo],
+      ['Udført af', report.author], ['Dato', report.date && formatDate(report.date)],
+      ['Billeder', String(total)],
+    ].filter(([, value]) => value?.trim());
+    for (const [name, value] of facts) {
+      await line(page, name, { x: left, y, size: 11, width: 90, color: MUTED });
+      await line(page, oneLine(value), { x: left + 100, y, size: 11, width: width - 100 });
+      page.drawLine({ start: { x: left, y: y - 9 }, end: { x: left + width, y: y - 9 }, thickness: 0.5, color: LINE });
+      y -= 26;
+    }
+    const notes = report.notes.trim();
+    if (notes) {
+      y -= 12;
+      await line(page, 'Bemærkninger', { x: left, y, size: 11, width, font: bold });
+      await paragraph(page, notes, { x: left, y: 60, width, height: y - 70 }, [11, 10, 9, 8, 7, 6]);
+    }
+  }
+
+  async function drawCell(page, { item, number }, { image, width, height }, cell) {
+    page.drawImage(image, { x: cell.x + (cell.width - width) / 2, y: cell.y + layout.field + META, width, height });
+
+    const metaY = cell.y + layout.field + 4.5;
+    await line(page, String(number), { x: cell.x, y: metaY, size: 9, width: 30, font: bold });
+    const info = [
+      report.showTime && item.taken && formatTaken(item.taken),
+      report.showGps && item.gps && item.gps.map((v) => v.toFixed(5)).join(', '),
+    ].filter(Boolean).join('   ');
+    if (info) await line(page, info, { x: cell.x + 30, y: metaY, size: 8, width: cell.width - 30, color: MUTED, align: 'right' });
+
+    const text = item.description.trim();
+    const box = { x: cell.x, y: cell.y, width: cell.width, height: layout.field };
+    if (report.editable) await drawField(page, number, text, box);
+    else if (text) await paragraph(page, text, box, FIELD_SIZES);
+  }
+
+  async function drawField(page, number, text, box) {
+    if (!form) {
+      form = doc.getForm();
+      // Feltets skrift skal kunne findes af læseren, når teksten rettes bagefter.
+      form.acroForm.dict.set(PDFName.of('DR'), doc.context.obj({ Font: { [regular.name]: regular.ref } }));
+    }
+    const font = await fontFor(text, regular);
+    const size = fitSize(text, font, box, FIELD_SIZES);
+    const field = form.createTextField(`comment_${number - 1}`);
+    field.enableMultiline();
+    field.addToPage(page, { ...box, font: regular, textColor: INK, borderColor: LINE, backgroundColor: rgb(1, 1, 1), borderWidth: 1 });
+    field.setFontSize(size);
+    if (text) field.setText(text);
+    field.updateAppearances(font);
+    if (font !== regular) field.acroField.setDefaultAppearance(`0 0 0 rg /${regular.name} ${size} Tf`);
+  }
 }
 
 function canEncode(font, text) {
@@ -96,12 +212,14 @@ function canEncode(font, text) {
   }
 }
 
-function fitSize(text, font, box) {
-  const bounds = { x: 0, y: 0, width: box.width - 6, height: box.height - 6 };
-  return FIELD_SIZES.find((fontSize) => {
-    const { lines, lineHeight } = layoutMultilineText(text, { alignment: TextAlignment.Left, font, fontSize, bounds });
-    return lines.length * lineHeight <= bounds.height;
-  }) ?? FIELD_SIZES.at(-1);
+const layoutText = (text, font, fontSize, { x, y, width, height }) =>
+  layoutMultilineText(text, { alignment: TextAlignment.Left, font, fontSize, bounds: { x: x + 3, y: y + 3, width: width - 6, height: height - 6 } });
+
+function fitSize(text, font, box, sizes) {
+  return sizes.find((size) => {
+    const { lines, lineHeight } = layoutText(text, font, size, box);
+    return lines.length * lineHeight <= box.height - 6;
+  }) ?? sizes.at(-1);
 }
 
 async function loadUnicodeFont(doc) {

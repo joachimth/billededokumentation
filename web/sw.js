@@ -4,7 +4,7 @@ const VERSION = 'dev';
 const PREFIX = 'fotodokumentation-';
 const CACHE = PREFIX + VERSION;
 const FILES = [
-  './', 'style.css', 'app.js', 'images.js', 'store.js', 'pdf.js', 'logo.png',
+  './', 'style.css', 'app.js', 'backup.js', 'editor.js', 'exif.js', 'images.js', 'pdf.js', 'store.js', 'logo.png',
   'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png',
   'vendor/pdf-lib.esm.min.js', 'vendor/fontkit.umd.min.js', 'vendor/LiberationSans-Regular.ttf',
 ];
@@ -12,6 +12,11 @@ const FILES = [
 addEventListener('install', (event) => {
   if (VERSION === 'dev') return;
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES.map((url) => new Request(url, { cache: 'reload' })))));
+});
+
+// Siden beder selv om skiftet, når brugeren vælger at opdatere.
+addEventListener('message', (event) => {
+  if (event.data === 'skipWaiting') skipWaiting();
 });
 
 addEventListener('activate', (event) => {

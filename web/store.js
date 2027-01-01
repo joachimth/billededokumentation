@@ -1,74 +1,154 @@
-// Kladden ligger i IndexedDB, så den overlever, at iOS lukker fanen.
-// Billederne skrives én gang. Rækkefølge og tekster ligger i en lille post for sig.
+// Rapporter ligger i IndexedDB. Billeder og miniaturer har deres egne lagre,
+// så en rapport kan åbnes uden at hente alle billeder i fuld størrelse.
+const VERSION = 2;
 let opening;
+let onBlocked = () => {};
+export const whenBlocked = (fn) => { onBlocked = fn; };
 
 function open() {
   opening ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open('fotodokumentation', 1);
-    req.onupgradeneeded = () => {
-      req.result.createObjectStore('images');
-      req.result.createObjectStore('draft');
+    const req = indexedDB.open('fotodokumentation', VERSION);
+    req.onupgradeneeded = ({ oldVersion }) => {
+      const db = req.result;
+      db.createObjectStore('reports', { keyPath: 'id' });
+      db.createObjectStore('thumbs');
+      if (oldVersion < 1) db.createObjectStore('images');
+      else migrate(db, req.transaction);
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onblocked = () => onBlocked();
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => { db.close(); opening = undefined; };
+      db.onclose = () => { opening = undefined; };
+      resolve(db);
+    };
+    req.onerror = () => { opening = undefined; reject(req.error); };
   });
   return opening;
 }
 
-async function write(stores, run) {
-  const db = await open();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(stores, 'readwrite');
-    tx.oncomplete = () => resolve();
-    tx.onabort = tx.onerror = () => reject(tx.error);
-    run(tx);
+// Version 1 havde én kladde. Den bliver til den første rapport.
+function migrate(db, tx) {
+  const draft = tx.objectStore('draft').get('items');
+  const keys = tx.objectStore('images').getAllKeys();
+  keys.onsuccess = () => {
+    const left = new Set(keys.result);
+    const items = (draft.result ?? []).filter(({ id }) => left.delete(id));
+    for (const id of left) items.push({ id, description: '' });
+    let title = '';
+    try { title = localStorage.getItem('title') ?? ''; } catch { /* privat browsing */ }
+    if (items.length || title) tx.objectStore('reports').put({ ...newReport(), title, items });
+    db.deleteObjectStore('draft');
+  };
+}
+
+export const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+export function newReport() {
+  const now = new Date();
+  let author = 'Joachim Thirsbro';
+  try { author = localStorage.getItem('author') ?? author; } catch { /* privat browsing */ }
+  return {
+    id: newId(), updated: now.getTime(),
+    title: '', place: '', client: '', caseNo: '', author, notes: '',
+    date: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`,
+    perPage: 4, editable: true, showTime: true, showGps: false,
+    items: [], // { id, description, taken, gps, turn, marks } eller { id, heading }
+  };
+}
+
+async function transact(stores, mode, run, retry = true) {
+  try {
+    const db = await open();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(stores, mode);
+      const result = run(tx);
+      tx.oncomplete = () => resolve(result?.());
+      tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('Lageret afbrød'));
+    });
+  } catch (err) {
+    // iOS kan lukke forbindelsen, mens appen ligger i baggrunden.
+    if (!retry || !['InvalidStateError', 'UnknownError'].includes(err?.name)) throw err;
+    opening = undefined;
+    return transact(stores, mode, run, false);
+  }
+}
+
+const clean = ({ items, ...rest }) => ({
+  ...rest,
+  items: items.map((item) => ('heading' in item
+    ? { id: item.id, heading: item.heading }
+    : {
+      id: item.id, description: item.description, taken: item.taken, gps: item.gps,
+      turn: item.turn ?? 0, marks: item.marks ?? [],
+    })),
+});
+const toBlob = (data) => data && new Blob([data], { type: 'image/jpeg' });
+
+export const listReports = () => transact(['reports'], 'readonly', (tx) => {
+  const all = tx.objectStore('reports').getAll();
+  return () => all.result.sort((a, b) => b.updated - a.updated);
+});
+
+export const getReport = (id) => transact(['reports'], 'readonly', (tx) => {
+  const report = tx.objectStore('reports').get(id);
+  return () => report.result;
+});
+
+export const getThumbs = (ids) => transact(['thumbs'], 'readonly', (tx) => {
+  const found = ids.map((id) => tx.objectStore('thumbs').get(id));
+  return () => found.map(({ result }) => toBlob(result));
+});
+
+export const getImage = (id) => transact(['images'], 'readonly', (tx) => {
+  const found = tx.objectStore('images').get(id);
+  return () => {
+    if (!found.result) throw new Error(`Billedet ${id} mangler`);
+    return toBlob(found.result);
+  };
+});
+
+export function saveReport(report) {
+  report.updated = Date.now();
+  const data = clean(report);
+  return transact(['reports'], 'readwrite', (tx) => { tx.objectStore('reports').put(data); });
+}
+
+// Billede, miniature og rapport skrives samlet, så der aldrig ligger et halvt billede.
+export async function addImages(report, files) {
+  report.updated = Date.now();
+  const data = clean(report);
+  // Blobs i IndexedDB er upålidelige i ældre Safari, så der gemmes rå bytes.
+  const raw = await Promise.all(files.map(async ({ id, image, thumb }) =>
+    ({ id, image: await image.arrayBuffer(), thumb: await thumb?.arrayBuffer() })));
+  return transact(['reports', 'images', 'thumbs'], 'readwrite', (tx) => {
+    for (const { id, image, thumb } of raw) {
+      tx.objectStore('images').put(image, id);
+      if (thumb) tx.objectStore('thumbs').put(thumb, id);
+    }
+    tx.objectStore('reports').put(data);
   });
 }
 
-export async function load() {
-  const db = await open();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(['images', 'draft']);
-    const keys = tx.objectStore('images').getAllKeys();
-    const values = tx.objectStore('images').getAll();
-    const draft = tx.objectStore('draft').get('items');
-    tx.onerror = () => reject(tx.error);
-    tx.oncomplete = () => {
-      const images = new Map(keys.result.map((id, i) => [id, values.result[i]]));
-      const items = [];
-      for (const { id, description } of draft.result ?? []) {
-        if (!images.has(id)) continue;
-        items.push({ id, description, blob: toBlob(images.get(id)) });
-        images.delete(id);
-      }
-      for (const [id, data] of images) items.push({ id, description: '', blob: toBlob(data) });
-      resolve(items);
-    };
-  });
+export async function saveThumb(id, blob) {
+  const data = await blob.arrayBuffer();
+  return transact(['thumbs'], 'readwrite', (tx) => { tx.objectStore('thumbs').put(data, id); });
 }
 
-const toBlob = (data) => new Blob([data], { type: 'image/jpeg' });
-const toDraft = (items) => items.map(({ id, description }) => ({ id, description }));
-
-export async function addImage(item, items) {
-  const data = await item.blob.arrayBuffer(); // Blobs i IndexedDB er upålidelige i ældre Safari
-  return write(['images', 'draft'], (tx) => {
-    tx.objectStore('images').put(data, item.id);
-    tx.objectStore('draft').put(toDraft(items), 'items');
-  });
-}
-
-export const saveDraft = (items) =>
-  write(['draft'], (tx) => tx.objectStore('draft').put(toDraft(items), 'items'));
-
-export const removeImage = (id, items) =>
-  write(['images', 'draft'], (tx) => {
+export function removeImage(report, id) {
+  report.updated = Date.now();
+  const data = clean(report);
+  return transact(['reports', 'images', 'thumbs'], 'readwrite', (tx) => {
     tx.objectStore('images').delete(id);
-    tx.objectStore('draft').put(toDraft(items), 'items');
+    tx.objectStore('thumbs').delete(id);
+    tx.objectStore('reports').put(data);
   });
+}
 
-export const clear = () =>
-  write(['images', 'draft'], (tx) => {
-    tx.objectStore('images').clear();
-    tx.objectStore('draft').clear();
-  });
+export const deleteReport = ({ id, items }) => transact(['reports', 'images', 'thumbs'], 'readwrite', (tx) => {
+  tx.objectStore('reports').delete(id);
+  for (const item of items) {
+    tx.objectStore('images').delete(item.id);
+    tx.objectStore('thumbs').delete(item.id);
+  }
+});
