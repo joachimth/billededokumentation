@@ -1,10 +1,10 @@
 // Sikkerhedskopi som almindelig ZIP uden komprimering (billederne er allerede JPEG).
 // Filen kan åbnes på en computer, og appen kan læse den ind igen.
 import * as store from './store.js';
-import { COLORS, TOOLS, importImage, renderThumb } from './images.js';
+import { COLORS, PLAN_SIDE, STATUS, TOOLS, importImage, renderThumb } from './images.js';
 
 const INDEX = 'fotodokumentation.json';
-const FORMAT = 1;
+const FORMAT = 2; // 1 havde ikke plantegninger, status, planlagte billeder og underskrift
 
 const TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
   for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
@@ -91,21 +91,35 @@ async function readZip(file) {
 
 export async function createBackup(reports, onProgress = () => {}) {
   const zip = zipWriter();
-  const total = reports.reduce((n, r) => n + r.items.filter((i) => !('heading' in i)).length, 0);
+  const total = reports.reduce((n, r) => n + store.photosOf(r).length + r.plans.length, 0);
   let done = 0;
   const index = { format: FORMAT, reports: [] };
   for (const [r, { id, updated, ...report }] of reports.entries()) {
     const items = [];
     let n = 0;
-    for (const item of report.items) {
-      if ('heading' in item) { items.push({ heading: item.heading }); continue; }
-      const { description, taken, gps, turn, marks } = item;
-      const file = `rapport-${r + 1}/${String(++n).padStart(3, '0')}.jpg`;
-      zip.add(file, new Uint8Array(await (await store.getImage(item.id)).arrayBuffer()));
-      items.push({ file, description, taken, gps, turn, marks });
+    const save = async (imageId, file) => {
+      zip.add(file, new Uint8Array(await (await store.getImage(imageId)).arrayBuffer()));
       onProgress(++done, total);
+      return file;
+    };
+    const plans = [];
+    for (const [p, plan] of report.plans.entries()) {
+      plans.push({ name: plan.name, file: await save(plan.id, `rapport-${r + 1}/plan-${p + 1}.jpg`) });
     }
-    index.reports.push({ ...report, items });
+    for (const item of report.items) {
+      if (!store.isPhoto(item)) {
+        const { id: _, ...rest } = item;
+        items.push(rest);
+        continue;
+      }
+      const { description, status, after, taken, gps, turn, marks, pin } = item;
+      items.push({
+        file: await save(item.id, `rapport-${r + 1}/${String(++n).padStart(3, '0')}.jpg`),
+        description, status, after, taken, gps, turn, marks,
+        pin: pin && { ...pin, plan: report.plans.findIndex((plan) => plan.id === pin.plan) },
+      });
+    }
+    index.reports.push({ ...report, plans, items });
   }
   zip.add(INDEX, new TextEncoder().encode(JSON.stringify(index, null, 1)));
   return zip.finish();
@@ -116,14 +130,23 @@ export async function createBackup(reports, onProgress = () => {}) {
 const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
 const isPoint = (p) => Array.isArray(p) && p.length === 2 && p.every((v) => Number.isFinite(v) && v >= 0 && v <= 1);
 const cleanMarks = (marks) => (Array.isArray(marks) ? marks : [])
-  .filter((m) => TOOLS.includes(m?.tool) && m.color in COLORS && Array.isArray(m.points) && m.points.length && m.points.every(isPoint))
+  .filter((m) => TOOLS.includes(m?.tool) && Object.hasOwn(COLORS, m.color) && Array.isArray(m.points) && m.points.length >= (m.tool === 'crop' ? 2 : 1) && m.points.every(isPoint))
   .map(({ tool, color, points, text: label }) => ({ tool, color, points, ...(tool === 'text' && { text: text(label, 60) || '?' }) }));
+
+function cleanSignature(s) {
+  if (!s || !Array.isArray(s.strokes) || !(s.ratio > 0 && s.ratio < 5)) return null;
+  const strokes = s.strokes.filter((stroke) => Array.isArray(stroke) && stroke.length
+    && stroke.every((p) => Array.isArray(p) && p.length === 2 && p.every((v) => v >= 0 && v <= 5)));
+  const at = new Date(s.at);
+  if (!strokes.length || Number.isNaN(at.getTime())) return null;
+  return { name: text(s.name, 80), at: at.toISOString(), ratio: s.ratio, strokes, stale: s.stale === true };
+}
 
 export async function restoreBackup(file, onProgress = () => {}) {
   const read = await readZip(file);
   const index = JSON.parse(await (await read(INDEX)).text());
-  if (index.format !== FORMAT || !Array.isArray(index.reports)) throw new Error('Ukendt format');
-  const total = index.reports.reduce((n, r) => n + r.items.filter((i) => i.file).length, 0);
+  if (!(index.format >= 1 && index.format <= FORMAT) || !Array.isArray(index.reports)) throw new Error('Ukendt format');
+  const total = index.reports.reduce((n, r) => n + r.items.filter((i) => i.file).length + (r.plans?.length ?? 0), 0);
   let done = 0;
   for (const source of index.reports) {
     const report = {
@@ -133,13 +156,25 @@ export async function restoreBackup(file, onProgress = () => {}) {
       date: /^\d{4}-\d\d-\d\d$/.test(source.date) ? source.date : '',
       perPage: [1, 2, 4, 6].includes(source.perPage) ? source.perPage : 4,
       editable: source.editable !== false, showTime: source.showTime !== false, showGps: source.showGps === true,
+      signature: cleanSignature(source.signature),
     };
+    const load = async (name, maxSide) => importImage(new Blob([await read(name)], { type: 'image/jpeg' }), maxSide);
     try {
+      for (const plan of source.plans ?? []) {
+        const added = { id: store.newId(), name: text(plan.name, 80) };
+        report.plans.push(added);
+        await store.addImages(report, [{ id: added.id, ...await load(plan.file, PLAN_SIDE) }]);
+        onProgress(++done, total);
+      }
       for (const entry of source.items) {
+        if (typeof entry.wanted === 'string') { report.items.push({ id: store.newId(), wanted: text(entry.wanted, 500) }); continue; }
         if (!entry.file) { report.items.push({ id: store.newId(), heading: text(entry.heading, 80) }); continue; }
-        const { image } = await importImage(new Blob([await read(entry.file)], { type: 'image/jpeg' }));
+        const { image } = await load(entry.file);
+        const plan = report.plans[entry.pin?.plan];
         const item = {
           id: store.newId(), description: text(entry.description, 500),
+          status: Object.hasOwn(STATUS, entry.status) ? entry.status : '', after: entry.after === true,
+          pin: plan && isPoint([entry.pin.x, entry.pin.y]) ? { plan: plan.id, x: entry.pin.x, y: entry.pin.y } : null,
           taken: /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/.test(entry.taken) ? entry.taken : undefined,
           gps: Array.isArray(entry.gps) && entry.gps.length === 2 && entry.gps.every(Number.isFinite) ? entry.gps : undefined,
           turn: [1, 2, 3].includes(entry.turn) ? entry.turn : 0, marks: cleanMarks(entry.marks),

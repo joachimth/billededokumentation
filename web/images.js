@@ -36,7 +36,7 @@ export function rotated(img, turn, maxSide) {
   return canvas;
 }
 
-async function toJpeg(canvas) {
+export async function toJpeg(canvas) {
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', QUALITY));
   free(canvas);
   if (!blob) throw new Error('Billedet kunne ikke komprimeres');
@@ -44,8 +44,8 @@ async function toJpeg(canvas) {
 }
 
 // Retter rotation fra kameraet og skalerer ned. Giver både det gemte billede og en miniature.
-export const importImage = (file) => withImage(file, async (img) => ({
-  image: await toJpeg(rotated(img, 0, MAX_SIDE)),
+export const importImage = (file, maxSide = MAX_SIDE) => withImage(file, async (img) => ({
+  image: await toJpeg(rotated(img, 0, maxSide)),
   thumb: await toJpeg(rotated(img, 0, THUMB_SIDE)),
 }));
 
@@ -54,19 +54,38 @@ export const loadCanvas = (blob, turn, maxSide = MAX_SIDE) => withImage(blob, (i
 // Billedet, som det skal se ud, med drejning og markeringer.
 export async function render(blob, { turn = 0, marks = [] }, maxSide) {
   if (!turn && !marks.length && maxSide >= MAX_SIDE) return blob;
-  const canvas = await loadCanvas(blob, turn, maxSide);
+  const crop = cropOf(marks);
+  const part = crop ? Math.max(crop[2], crop[3]) : 1;
+  const canvas = await loadCanvas(blob, turn, Math.min(MAX_SIDE, Math.ceil(maxSide / part)));
   const ctx = canvas.getContext('2d');
-  marks.forEach((mark) => drawMark(ctx, mark, canvas.width, canvas.height));
-  return toJpeg(canvas);
+  const { width: w, height: h } = canvas;
+  marks.forEach((mark) => drawMark(ctx, mark, w, h));
+  if (!crop) return toJpeg(canvas);
+  const out = document.createElement('canvas');
+  out.width = Math.max(1, Math.round(crop[2] * w));
+  out.height = Math.max(1, Math.round(crop[3] * h));
+  out.getContext('2d', { alpha: false }).drawImage(canvas, -Math.round(crop[0] * w), -Math.round(crop[1] * h));
+  free(canvas);
+  return toJpeg(out);
 }
 export const renderThumb = (blob, item) => render(blob, item, THUMB_SIDE);
 
 /* Markeringer. Punkter er andele af bredde og højde, så de passer i alle størrelser. */
 
-export const TOOLS = ['arrow', 'ring', 'pen', 'text', 'hide'];
+export const TOOLS = ['arrow', 'ring', 'pen', 'text', 'hide', 'crop'];
 export const COLORS = { red: '#e01b24', yellow: '#ffd60a', white: '#ffffff' };
 
+// Den seneste beskæring gælder. Giver [x, y, bredde, højde] som andele.
+export function cropOf(marks = []) {
+  const crop = marks.findLast(({ tool }) => tool === 'crop');
+  if (!crop || crop.points.length < 2) return null;
+  const [[x1, y1], [x2, y2]] = crop.points;
+  const box = [Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1)];
+  return box[2] >= 0.02 && box[3] >= 0.02 ? box : null;
+}
+
 export function drawMark(ctx, { tool, color, points, text }, w, h) {
+  if (tool === 'crop') return; // klippes i render()
   const size = Math.max(w, h);
   const line = size * 0.006;
   const ink = COLORS[color] ?? COLORS.red;
@@ -125,3 +144,37 @@ export function drawMark(ctx, { tool, color, points, text }, w, h) {
 
 // Følger med, når billedet drejes en kvart omgang med uret.
 export const turnMarks = (marks) => marks.map((m) => ({ ...m, points: m.points.map(([x, y]) => [1 - y, x]) }));
+
+/* Nåle på plantegninger */
+
+export const STATUS = {
+  ok: { label: 'I orden', color: '#1e7d3c' },
+  fix: { label: 'Mangel', color: '#ce202f' },
+  fixed: { label: 'Udbedret', color: '#0068a8' },
+};
+export const PLAN_SIDE = 3000;
+
+export function drawPin(ctx, [x, y], number, status, selected) {
+  const { width: w, height: h } = ctx.canvas;
+  const r = Math.max(w, h) * 0.018;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x * w, y * h, r, 0, 2 * Math.PI);
+  ctx.fillStyle = STATUS[status]?.color ?? '#1f2023';
+  ctx.fill();
+  ctx.lineWidth = r * 0.22;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+  if (selected) {
+    ctx.beginPath();
+    ctx.arc(x * w, y * h, r * 1.45, 0, 2 * Math.PI);
+    ctx.strokeStyle = '#0077be';
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `700 ${r * (number > 99 ? 0.9 : 1.15)}px system-ui, -apple-system, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(number, x * w, y * h);
+  ctx.restore();
+}

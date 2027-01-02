@@ -1,7 +1,10 @@
 import { importImage, renderThumb } from './images.js';
 import { readExif } from './exif.js';
 import { openEditor } from './editor.js';
+import { importPlan, openPlan } from './plans.js';
+import { openSigner } from './signature.js';
 import * as store from './store.js';
+import { isHeading, isPhoto, isWanted, photosOf } from './store.js';
 
 const $ = (id) => document.getElementById(id);
 const grid = $('grid');
@@ -10,9 +13,9 @@ const DEFAULT_TITLE = 'Fotodokumentation';
 let rep = null; // den åbne rapport. Elementerne har også card og url, som ikke gemmes.
 let busy = false;
 
-const isHeading = (item) => 'heading' in item;
-const photos = (report) => report.items.filter((item) => !isHeading(item));
+const fieldOf = (item) => (isHeading(item) ? 'heading' : isWanted(item) ? 'wanted' : 'description');
 const plural = (n) => (n === 1 ? '1 billede' : `${n} billeder`);
+const countOf = (n, one, many) => n && `${n} ${n === 1 ? one : many}`;
 const shortDate = (iso) => (iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : '');
 
 /* Oversigt */
@@ -23,7 +26,7 @@ let listUrls = [];
 async function showList() {
   all = await store.listReports();
   // En rapport, der aldrig blev til noget, skal ikke fylde i listen.
-  const unused = all.filter((r) => !r.items.length && !['title', 'place', 'client', 'caseNo', 'notes'].some((f) => r[f].trim()));
+  const unused = all.filter((r) => !r.items.length && !r.plans.length && !r.signature && !['title', 'place', 'client', 'caseNo', 'notes'].some((f) => r[f].trim()));
   for (const r of unused) await store.deleteReport(r);
   all = all.filter((r) => !unused.includes(r));
   $('search').hidden = all.length < 6;
@@ -36,19 +39,19 @@ async function showList() {
 async function drawList() {
   const words = $('search').value.toLocaleLowerCase('da').split(/\s+/).filter(Boolean);
   const hits = all.filter((r) => {
-    const text = [r.title, r.place, r.client, r.caseNo, r.notes, ...r.items.map((i) => i.heading ?? i.description)].join(' ').toLocaleLowerCase('da');
+    const text = [r.title, r.place, r.client, r.caseNo, r.notes, ...r.items.map((i) => i[fieldOf(i)])].join(' ').toLocaleLowerCase('da');
     return words.every((word) => text.includes(word));
   });
-  const first = hits.map((r) => photos(r)[0]?.id);
+  const first = hits.map((r) => photosOf(r)[0]?.id);
   const thumbs = await store.getThumbs(first.map((id) => id ?? ''));
-  for (const [i, r] of hits.entries()) if (first[i]) thumbs[i] ??= await makeThumb(photos(r)[0]);
+  for (const [i, r] of hits.entries()) if (first[i]) thumbs[i] ??= await makeThumb(photosOf(r)[0]);
   listUrls.forEach((url) => URL.revokeObjectURL(url));
   listUrls = [];
   $('reports').replaceChildren(...hits.map((r, i) => {
     const row = $('reportRow').content.firstElementChild.cloneNode(true);
     row.querySelector('a').href = `#${r.id}`;
     row.querySelector('strong').textContent = r.title.trim() || r.place.trim() || DEFAULT_TITLE;
-    row.querySelector('small').textContent = [r.title.trim() && r.place.trim(), r.client.trim(), shortDate(r.date), plural(photos(r).length)].filter(Boolean).join(', ');
+    row.querySelector('small').textContent = [r.title.trim() && r.place.trim(), r.client.trim(), shortDate(r.date), plural(photosOf(r).length), countOf(r.items.filter(({ status }) => status === 'fix').length, 'åben mangel', 'åbne mangler'), countOf(r.items.filter(isWanted).length, 'planlagt billede', 'planlagte billeder')].filter(Boolean).join(', ');
     if (thumbs[i]) {
       const img = row.querySelector('img');
       img.src = URL.createObjectURL(thumbs[i]);
@@ -103,6 +106,8 @@ function closeReport() {
   rep?.items.forEach(({ url }) => url && URL.revokeObjectURL(url));
   rep = null;
   grid.replaceChildren();
+  planUrls.forEach((url) => URL.revokeObjectURL(url));
+  planUrls = [];
 }
 
 // Billeder fra den første version af appen har ingen miniature.
@@ -119,7 +124,7 @@ async function makeThumb(item) {
 async function openReport(report, mine) {
   const thumbs = await store.getThumbs(report.items.map(({ id }) => id));
   for (const [i, item] of report.items.entries()) {
-    if (isHeading(item)) continue;
+    if (!isPhoto(item)) continue;
     thumbs[i] ??= await makeThumb(item);
     if (mine !== turn) return;
   }
@@ -132,6 +137,9 @@ async function openReport(report, mine) {
     if (input.type === 'checkbox') input.checked = report[input.dataset.field];
     else input.value = report[input.dataset.field];
   }
+  drawSignature();
+  await drawPlans();
+  await loadPhrases();
 }
 
 for (const input of document.querySelectorAll('[data-field]')) {
@@ -141,7 +149,7 @@ for (const input of document.querySelectorAll('[data-field]')) {
     if (field === 'author') {
       try { localStorage.setItem('author', input.value); } catch { /* privat browsing */ }
     }
-    save();
+    save({ content: !['perPage', 'editable', 'showTime', 'showGps'].includes(field) });
   });
 }
 
@@ -156,17 +164,27 @@ document.addEventListener('visibilitychange', async () => {
 /* Kort */
 
 function addCard(item) {
-  const card = $(isHeading(item) ? 'headingCard' : 'card').content.firstElementChild.cloneNode(true);
+  const card = $(isHeading(item) ? 'headingCard' : isWanted(item) ? 'wantedCard' : 'card').content.firstElementChild.cloneNode(true);
   item.card = card;
   if (item.url) card.querySelector('img').src = item.url;
-  const text = card.querySelector('textarea, input');
-  const field = isHeading(item) ? 'heading' : 'description';
+  const text = card.querySelector('textarea, input[type=text]');
+  const field = fieldOf(item);
   text.value = item[field];
   text.addEventListener('input', () => {
     item[field] = text.value;
     save();
   });
-  if (item.taken) card.querySelector('.taken').textContent = `${shortDate(item.taken)} ${item.taken.slice(11, 16).replace(':', '.')}`;
+  if (isPhoto(item)) {
+    const taken = item.taken && `${shortDate(item.taken)} ${item.taken.slice(11, 16).replace(':', '.')}`;
+    card.querySelector('.taken').textContent = [item.after && 'Efter', taken].filter(Boolean).join(', ');
+    const status = card.querySelector('select');
+    status.value = item.status ?? '';
+    status.addEventListener('change', () => {
+      item.status = status.value;
+      refresh();
+      save();
+    });
+  }
   return card;
 }
 
@@ -176,10 +194,11 @@ function refresh() {
   let n = 0;
   rep.items.forEach((item, i) => {
     const { card } = item;
-    const [, back, forward, remove] = card.querySelectorAll('.tool');
+    const [back, forward, remove] = ['back', 'forward', 'remove'].map((act) => card.querySelector(`[data-act="${act}"]`));
     back.disabled = i === 0;
     forward.disabled = i === rep.items.length - 1;
-    if (isHeading(item)) return;
+    if (isWanted(item)) card.querySelector('.picker').ariaLabel = `Tag billedet: ${item.wanted || 'uden tekst'}`;
+    if (!isPhoto(item)) return;
     n++;
     card.querySelector('.number').textContent = n;
     card.querySelector('.photo').ariaLabel = `Åbn og markér billede ${n}`;
@@ -187,9 +206,15 @@ function refresh() {
     back.ariaLabel = `Flyt billede ${n} tidligere`;
     forward.ariaLabel = `Flyt billede ${n} senere`;
     remove.ariaLabel = `Fjern billede ${n}`;
+    card.dataset.status = item.status ?? '';
+    card.querySelector('select').ariaLabel = `Status for billede ${n}`;
+    card.querySelector('label[data-act=after]').hidden = item.status !== 'fix';
+    const pin = card.querySelector('[data-act=pin]');
+    pin.hidden = !rep.plans.length;
+    pin.textContent = item.pin ? 'Vis på plan' : 'Sæt på plan';
   });
   $('add').hidden = rep.items.length > 0;
-  $('sort').hidden = photos(rep).filter((item) => item.taken).length < 2;
+  $('sort').hidden = photosOf(rep).filter((item) => item.taken).length < 2;
   if (!busy) $('count').textContent = n ? plural(n) : '';
   $('make').disabled = busy || n === 0;
 }
@@ -212,7 +237,7 @@ function move(item, to) {
 async function remove(item) {
   const report = rep;
   let files = [];
-  if (!isHeading(item)) {
+  if (isPhoto(item)) {
     try {
       const [image, [thumb]] = await Promise.all([store.getImage(item.id), store.getThumbs([item.id])]);
       files = [{ id: item.id, image, thumb }];
@@ -223,8 +248,9 @@ async function remove(item) {
   report.items.splice(index, 1);
   item.card.remove();
   refresh();
+  changed();
   keep(store.removeImage(report, item.id));
-  toast(isHeading(item) ? 'Overskriften er fjernet.' : 'Billedet er fjernet.', 'Fortryd', () => {
+  toast(isHeading(item) ? 'Overskriften er fjernet.' : isWanted(item) ? 'Det planlagte billede er fjernet.' : 'Billedet er fjernet.', 'Fortryd', () => {
     if (rep !== report) return;
     insert(item, Math.min(index, report.items.length));
     keep(store.addImages(report, files));
@@ -238,6 +264,7 @@ grid.addEventListener('click', (e) => {
   if (button.classList.contains('photo')) return edit(item);
   const { act } = button.dataset;
   if (act === 'remove') return remove(item);
+  if (act === 'pin') return showPlan(rep.plans.find(({ id }) => id === item.pin?.plan) ?? rep.plans[0], item);
   if (act !== 'back' && act !== 'forward') return;
   move(item, rep.items.indexOf(item) + (act === 'back' ? -1 : 1));
   save();
@@ -245,14 +272,15 @@ grid.addEventListener('click', (e) => {
   if (!button.disabled) button.focus({ preventScroll: true });
 });
 
-$('addHeading').addEventListener('click', () => {
-  const item = { id: store.newId(), heading: '' };
-  insert(item, rep.items.length);
+function append(item) {
+  insert({ id: store.newId(), ...item }, rep.items.length);
   save();
-  item.card.querySelector('input').focus();
-});
+  rep.items.at(-1).card.querySelector('input[type=text]').focus();
+}
+$('addHeading').addEventListener('click', () => append({ heading: '' }));
+$('addWanted').addEventListener('click', () => append({ wanted: '' }));
 
-// Billeder sorteres inden for hver overskrift. Dem uden tid bliver stående sidst i deres gruppe.
+// Billeder sorteres inden for hver overskrift. Planlagte billeder og dem uden tid bliver stående sidst i deres gruppe.
 $('sort').addEventListener('click', () => {
   const report = rep;
   const before = [...report.items];
@@ -274,7 +302,7 @@ $('sort').addEventListener('click', () => {
 });
 
 $('deleteReport').addEventListener('click', async () => {
-  if (!confirm(`Vil du slette rapporten med ${plural(photos(rep).length)}? Det kan ikke fortrydes.`)) return;
+  if (!confirm(`Vil du slette rapporten med ${plural(photosOf(rep).length)}? Det kan ikke fortrydes.`)) return;
   try {
     await store.deleteReport(rep);
     location.hash = '';
@@ -338,8 +366,9 @@ async function edit(item) {
     if (rep !== report) return;
     await openEditor({
       item, blob,
-      number: photos(report).indexOf(item) + 1,
+      number: photosOf(report).indexOf(item) + 1,
       onChange: () => {
+        changed();
         keep(store.saveReport(report));
         thumbWork = thumbWork.then(async () => {
           const thumb = await renderThumb(blob, item);
@@ -357,9 +386,198 @@ async function edit(item) {
   }
 }
 
+/* Plantegninger */
+
+let planUrls = [];
+
+async function drawPlans() {
+  const report = rep;
+  const thumbs = await store.getThumbs(report.plans.map(({ id }) => id));
+  if (rep !== report) return;
+  planUrls.forEach((url) => URL.revokeObjectURL(url));
+  planUrls = [];
+  $('plansHelp').hidden = report.plans.length > 0;
+  $('plans').replaceChildren(...report.plans.map((plan, i) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    const img = new Image();
+    if (thumbs[i]) {
+      img.src = URL.createObjectURL(thumbs[i]);
+      planUrls.push(img.src);
+    }
+    img.alt = '';
+    const count = photosOf(report).filter(({ pin }) => pin?.plan === plan.id).length;
+    const text = document.createElement('span');
+    text.textContent = `${plan.name.trim() || 'Plantegning'}, ${countOf(count, 'nål', 'nåle') || 'ingen nåle'}`;
+    button.append(img, text);
+    button.addEventListener('click', () => { if (!busy) showPlan(plan); });
+    const li = document.createElement('li');
+    li.append(button);
+    return li;
+  }));
+}
+
+let shownPlan;
+async function showPlan(plan, item) {
+  const report = rep;
+  try {
+    const blob = await store.getImage(plan.id);
+    if (rep !== report) return;
+    shownPlan = plan;
+    await openPlan({ report, plan, blob, item, onChange: () => { refresh(); save(); } });
+  } catch (err) {
+    console.error(err);
+    toast('Tegningen kunne ikke åbnes.');
+  }
+}
+$('planner').addEventListener('close', () => { if (rep) drawPlans().catch(storageFailed); });
+
+$('planFile').addEventListener('change', async () => {
+  const [chosen] = $('planFile').files;
+  $('planFile').value = '';
+  if (!chosen || busy) return;
+  const report = rep;
+  setBusy(true);
+  $('count').textContent = 'Klargør tegning';
+  let plans;
+  try {
+    plans = await importPlan(chosen);
+  } catch (err) {
+    console.error(err);
+    toast(err.name === 'PasswordException' ? 'Tegningen er låst med adgangskode.' : 'Tegningen kunne ikke læses. Prøv med et skærmbillede af den.');
+  }
+  let saved = false;
+  if (plans && rep === report) {
+    const added = plans.map(({ name, image, thumb }) => ({ id: store.newId(), name, image, thumb }));
+    const before = report.plans;
+    report.plans = [...before, ...added.map(({ id, name }) => ({ id, name }))];
+    changed();
+    try {
+      await store.addImages(report, added);
+      await drawPlans();
+      saved = true;
+      if (plans.skipped) toast(`Kun de første ${plans.length} sider er taget med.`);
+    } catch (err) {
+      report.plans = before;
+      storageFailed(err);
+    }
+  }
+  setBusy(false);
+  if (saved && rep === report) showPlan(report.plans.at(-plans.length));
+});
+
+$('deletePlan').addEventListener('click', () => {
+  if (!confirm('Vil du slette tegningen og dens nåle? Billederne bliver i rapporten.')) return;
+  const { id } = shownPlan;
+  rep.plans = rep.plans.filter((plan) => plan.id !== id);
+  for (const item of rep.items) if (item.pin?.plan === id) item.pin = null;
+  changed();
+  keep(store.removeImage(rep, id));
+  refresh();
+  $('planner').close();
+});
+
+/* Underskrift */
+
+function drawSignature() {
+  const { signature } = rep;
+  $('sign').textContent = signature ? 'Underskriv igen' : 'Underskriv';
+  $('unsign').hidden = !signature;
+  $('signInfo').textContent = !signature
+    ? 'Lad for eksempel kunden skrive under på skærmen. Underskriften kommer på forsiden.'
+    : `${signature.name} skrev under ${new Intl.DateTimeFormat('da-DK', { dateStyle: 'long', timeStyle: 'short' }).format(new Date(signature.at))}.${signature.stale ? ' Rapporten er ændret siden, og det kommer til at stå i PDF\'en.' : ''}`;
+}
+$('sign').addEventListener('click', () => {
+  const report = rep;
+  openSigner((signature) => {
+    if (rep !== report) return;
+    rep.signature = signature;
+    drawSignature();
+    save({ content: false });
+  });
+});
+$('unsign').addEventListener('click', () => {
+  const report = rep;
+  const before = report.signature;
+  const set = (signature) => { report.signature = signature; drawSignature(); save({ content: false }); };
+  set(null);
+  toast('Underskriften er fjernet.', 'Fortryd', () => {
+    if (rep !== report) return;
+    set({ ...before, stale: true }); // der kan være rettet i mellemtiden
+  });
+});
+
+// En underskrift gælder kun det, der stod i rapporten, da den blev sat.
+function changed() {
+  if (!rep?.signature || rep.signature.stale) return;
+  rep.signature.stale = true;
+  drawSignature();
+}
+
+/* Skabelon: samme overskrifter, og hvert billede bliver til et planlagt billede. */
+
+$('template').addEventListener('click', async () => {
+  const { perPage, editable, showTime, showGps, title, items } = rep;
+  const report = {
+    ...store.newReport(), perPage, editable, showTime, showGps, title,
+    items: items.filter((item) => !item.after).map((item) => (isHeading(item)
+      ? { id: store.newId(), heading: item.heading }
+      : { id: store.newId(), wanted: item[fieldOf(item)] })),
+  };
+  try {
+    await store.saveReport(report);
+    addEventListener('hashchange', () => toast('Ny rapport er lavet ud fra skabelonen.'), { once: true });
+    location.hash = report.id;
+  } catch (err) {
+    storageFailed(err);
+  }
+});
+
+/* Forslag til beskrivelser ud fra det, der er skrevet før */
+
+let phrases = [];
+const chips = document.createElement('div');
+chips.className = 'chips';
+
+async function loadPhrases() {
+  const counts = new Map();
+  for (const report of await store.listReports()) {
+    for (const item of report.items) {
+      const text = item.description?.trim();
+      if (text && text.length <= 80 && !text.includes('\n')) counts.set(text, (counts.get(text) ?? 0) + 1);
+    }
+  }
+  phrases = [...counts].sort((a, b) => b[1] - a[1]).map(([text]) => text);
+}
+
+function suggest(area) {
+  const typed = area.value.trim().toLocaleLowerCase('da');
+  const hits = phrases.filter((text) => {
+    const low = text.toLocaleLowerCase('da');
+    return low !== typed && low.includes(typed);
+  }).slice(0, 4);
+  chips.replaceChildren(...hits.map((text) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.textContent = text;
+    chip.addEventListener('pointerdown', (e) => e.preventDefault()); // tastaturet bliver åbent
+    chip.addEventListener('click', () => {
+      area.value = text;
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+      chips.replaceChildren();
+    });
+    return chip;
+  }));
+  if (chips.previousElementSibling !== area) area.after(chips);
+}
+for (const type of ['focusin', 'input']) {
+  grid.addEventListener(type, (e) => { if (e.target.matches('textarea')) suggest(e.target); });
+}
+
 /* Import */
 
-async function importFiles(files) {
+// source er det kort, billedet blev taget fra: et planlagt billede, der udfyldes, eller en mangel, der er udbedret.
+async function importFiles(files, source) {
   if (busy || !rep || files.length === 0) return;
   const report = rep;
   const failed = [];
@@ -369,18 +587,19 @@ async function importFiles(files) {
   for (const [i, file] of files.entries()) {
     $('count').textContent = `${i + 1} af ${files.length}`;
     let item;
+    let undo;
     try {
       const [{ image, thumb }, exif] = await Promise.all([importImage(file), readExif(file)]);
       if (rep !== report) break;
-      item = { id: store.newId(), description: '', turn: 0, marks: [], ...exif, url: URL.createObjectURL(thumb) };
-      insert(item, report.items.length);
+      item = { id: store.newId(), description: '', status: '', turn: 0, marks: [], ...exif, url: URL.createObjectURL(thumb) };
+      undo = place(item, added ? undefined : source);
+      changed();
       await store.addImages(report, [{ id: item.id, image, thumb }]);
       if (!added++) item.card.scrollIntoView({ block: 'center' });
     } catch (err) {
       console.error(file.name, err);
-      if (item) { // billedet kunne læses, men ikke gemmes, og så vil de næste heller ikke kunne
-        report.items.splice(report.items.indexOf(item), 1);
-        item.card.remove();
+      if (undo) { // billedet kunne læses, men ikke gemmes, og så vil de næste heller ikke kunne
+        if (rep === report) undo();
         storageFailed(err);
         break;
       }
@@ -391,21 +610,62 @@ async function importFiles(files) {
   if (failed.length) toast(`Kunne ikke læse ${failed.join(', ')}.${failed.some((n) => /\.hei[cf]$/i.test(n)) ? ' HEIC-billeder kan kun læses i Safari.' : ''}`);
 }
 
+// Sætter et nyt billede ind og giver en funktion, der fører rapporten tilbage.
+function place(item, source) {
+  const take = (it) => { rep.items.splice(rep.items.indexOf(it), 1); it.card.remove(); };
+  const at = rep.items.indexOf(source);
+  if (at < 0) {
+    insert(item, rep.items.length);
+    return () => { take(item); refresh(); };
+  }
+  if (isWanted(source)) {
+    item.description = source.wanted;
+    take(source);
+    insert(item, at);
+    return () => { take(item); insert(source, at); };
+  }
+  item.after = true;
+  item.description = source.description;
+  // Lidt ved siden af, så begge numre kan ses på tegningen.
+  item.pin = source.pin && { ...source.pin, x: source.pin.x + (source.pin.x < 0.9 ? 0.04 : -0.04) };
+  const setStatus = (status) => { source.status = source.card.querySelector('select').value = status; };
+  setStatus('fixed');
+  insert(item, at + 1);
+  return () => { take(item); setStatus('fix'); refresh(); };
+}
+
 function setBusy(on) {
   busy = on;
-  for (const el of document.querySelectorAll('.picker, #actions button, #create, #backupAll, #restore')) el.disabled = on;
+  for (const el of document.querySelectorAll('.lockable')) el.disabled = on;
   $('bar').classList.toggle('busy', on);
   $('add').classList.toggle('busy', on);
   refresh();
 }
 
-for (const input of document.querySelectorAll('.picker')) {
-  input.addEventListener('change', () => {
-    const files = [...input.files];
-    input.value = '';
-    importFiles(files);
-  });
-}
+document.addEventListener('change', (e) => {
+  const input = e.target;
+  if (!input.matches('.picker')) return;
+  const files = [...input.files];
+  input.value = '';
+  importFiles(files, rep?.items.find(({ card }) => card.contains(input)));
+});
+
+// Filer kan slippes overalt på siden, når en rapport er åben.
+const hasFiles = (e) => e.dataTransfer?.types.includes('Files');
+addEventListener('dragover', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  $('add').classList.add('over');
+});
+addEventListener('dragleave', (e) => {
+  if (!e.relatedTarget) $('add').classList.remove('over');
+});
+addEventListener('drop', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  $('add').classList.remove('over');
+  importFiles([...e.dataTransfer.files]);
+});
 
 /* PDF og sikkerhedskopi */
 
@@ -424,7 +684,8 @@ $('make').addEventListener('click', async () => {
       getImage: store.getImage,
       onProgress: (n, total) => { button.textContent = `Laver PDF ${n}/${total}`; },
     });
-    if (rep === report) showFile("PDF'en er klar", blob, `${fileName(report)}.pdf`);
+    const missing = report.items.filter(isWanted).length;
+    if (rep === report) showFile("PDF'en er klar", blob, `${fileName(report)}.pdf`, missing && `${countOf(missing, 'planlagt billede er', 'planlagte billeder er')} ikke taget endnu og er ikke med.`);
   } catch (err) {
     console.error(err);
     toast("PDF'en kunne ikke laves. Prøv igen.");
@@ -477,7 +738,9 @@ function today() {
 }
 const fileName = (r) => `${(r.title.trim() || DEFAULT_TITLE).replace(/[\\/:*?"<>|]+/g, '-')} ${r.date || today()}`;
 
-function showFile(title, blob, name) {
+function showFile(title, blob, name, note) {
+  $('doneNote').hidden = !note;
+  $('doneNote').textContent = note || '';
   const link = $('download');
   if (link.href) URL.revokeObjectURL(link.href);
   file = new File([blob], name, { type: blob.type });
@@ -526,7 +789,10 @@ function hideToast() {
   $('toast').hidden = true;
 }
 
-const save = () => keep(store.saveReport(rep));
+function save({ content = true } = {}) {
+  if (content) changed();
+  return keep(store.saveReport(rep));
+}
 const keep = (promise) => promise.catch(storageFailed);
 
 function storageFailed(err) {
