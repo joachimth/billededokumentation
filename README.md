@@ -9,8 +9,16 @@ Alt sker i browseren. Billederne sendes ikke nogen steder hen, og der er ingen s
 1. Tryk **Ny rapport**. Der kan ligge lige så mange rapporter på enheden, som der er plads til.
 2. Tag billeder med kameraknappen, eller vælg dem fra fotobiblioteket. På computer kan filer trækkes ind på siden.
 3. Skriv beskrivelser, og del rapporten op med overskrifter. Flyt med pilene eller ved at trække i håndtaget.
-4. Tryk på et billede for at dreje det eller sætte pil, ring, streg, tekst eller en dækkende firkant på.
+4. Tryk på et billede for at dreje det eller beskære det eller sætte pil, ring, streg, tekst eller en dækkende firkant på.
 5. Tryk **Lav PDF**. På telefon og tablet kan filen deles direkte. På computer hentes den med det samme.
+
+Mere hjælp i marken:
+
+- **Mangler:** Giv et billede status *Mangel*, *Udbedret* eller *I orden*. PDF'en får en mangelliste med sidetal. **Tag efterbillede** sætter det nye billede ved siden af og markerer manglen som udbedret.
+- **Plantegninger:** Tilføj et billede eller en PDF (op til 10 sider), og tryk, hvor hvert billede er taget. Nålene får samme nummer som billederne og farve efter status.
+- **Skabeloner:** **Brug som skabelon** laver en ny rapport med de samme overskrifter og et planlagt billede for hvert billede. Appen siger til, hvis nogle ikke er taget.
+- **Underskrift:** Kunden kan skrive under på skærmen. Ændres rapporten bagefter, står det i PDF'en. Underskriften er et billede af navnetrækket, ikke en digital signatur som MitID.
+- **Forslag:** Tidligere beskrivelser foreslås, når der skrives.
 
 Under **Forside og PDF** vælges sted, kunde, sagsnummer, antal billeder pr. side, og om dato, tid og GPS-position fra billederne skal med.
 
@@ -43,6 +51,8 @@ python3 -m http.server 8000 --directory web
 | `web/app.js` | Oversigt, rapport, rækkefølge og import |
 | `web/editor.js` | Markeringer på billeder |
 | `web/images.js` | Drejning, skalering og tegning af markeringer |
+| `web/plans.js` | Plantegninger og nåle |
+| `web/signature.js` | Underskrift |
 | `web/exif.js` | Tid og position fra billedfilen |
 | `web/store.js` | Rapporter i IndexedDB |
 | `web/backup.js` | Sikkerhedskopi som ZIP |
@@ -50,7 +60,15 @@ python3 -m http.server 8000 --directory web
 | `web/sw.js` | Offline brug |
 | `web/logo.png` | Logo på forside og i sidehoved |
 
-`billeder/` indeholder eksempelbilleder og udgives ikke.
+Test kører i en rigtig browser. `BROWSER=webkit` bruger samme browsermotor som Safari. GitHub kører begge ved hver pull request.
+
+```bash
+npm install --no-save playwright@1.63.0
+npx playwright install chromium webkit
+BROWSER=webkit node --test tests/app.test.mjs
+```
+
+`billeder/` indeholder eksempelbilleder, som testene bruger, og udgives ikke.
 
 ## Licens
 

@@ -15,6 +15,8 @@
   <link rel="modulepreload" href="store.js">
   <link rel="modulepreload" href="exif.js">
   <link rel="modulepreload" href="editor.js">
+  <link rel="modulepreload" href="plans.js">
+  <link rel="modulepreload" href="signature.js">
   <script type="module" src="app.js"></script>
 </head>
 <body>
@@ -32,6 +34,8 @@
     <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 16c3-9 6-10 7-7s-3 8 0 8 4-5 9-7"/></symbol>
     <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 7V5h14v2M12 5v14M9 19h6"/></symbol>
     <symbol id="i-hide" viewBox="0 0 24 24"><path d="M4 7h16v10H4z" fill="currentColor"/></symbol>
+    <symbol id="i-move" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></symbol>
+    <symbol id="i-crop" viewBox="0 0 24 24"><path d="M7 2v15h15M2 7h15v15"/></symbol>
     <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10H8"/></symbol>
     <symbol id="i-turn" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-3-5.7M17 3v4h-4"/></symbol>
   </svg>
@@ -44,7 +48,7 @@
 
   <main id="listView" hidden>
     <div class="listHead">
-      <button type="button" class="primary" id="create">Ny rapport</button>
+      <button type="button" class="primary lockable" id="create">Ny rapport</button>
       <input id="search" type="search" aria-label="Søg i rapporter" placeholder="Søg i rapporter" autocomplete="off" hidden>
     </div>
     <p class="note" id="installHint" hidden>
@@ -56,8 +60,8 @@
       <h2 id="safetyTitle">Sikkerhedskopi</h2>
       <p>Rapporterne ligger kun på denne enhed. Gem en kopi i Arkiv, i skyen eller på en anden enhed.</p>
       <div class="row">
-        <button type="button" class="button" id="backupAll">Gem alle rapporter</button>
-        <label class="button file">Indlæs kopi<input id="restore" type="file" accept=".zip,application/zip"></label>
+        <button type="button" class="button lockable" id="backupAll">Gem alle rapporter</button>
+        <label class="button file">Indlæs kopi<input class="lockable" id="restore" type="file" accept=".zip,application/zip"></label>
       </div>
     </section>
   </main>
@@ -87,38 +91,61 @@
     </section>
 
     <label class="add" id="add">
-      <input class="picker" type="file" accept="image/*" multiple>
+      <input class="picker lockable" type="file" accept="image/*" multiple>
       <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
       <span><strong>Tilføj billeder</strong><small>Billederne bliver på din enhed.</small></span>
     </label>
 
     <ol class="grid" id="grid"></ol>
 
-    <div class="row actions" id="actions">
-      <button type="button" class="button" id="addHeading">Tilføj overskrift</button>
-      <button type="button" class="button" id="sort">Sortér efter tid</button>
-      <button type="button" class="button" id="backupOne">Gem sikkerhedskopi</button>
-      <button type="button" class="button danger" id="deleteReport">Slet rapport</button>
+    <div class="row actions">
+      <button type="button" class="button lockable" id="addHeading">Tilføj overskrift</button>
+      <button type="button" class="button lockable" id="addWanted">Planlæg billede</button>
+      <button type="button" class="button lockable" id="sort">Sortér efter tid</button>
+    </div>
+
+    <section class="block" aria-labelledby="plansTitle">
+      <h2 id="plansTitle">Plantegninger</h2>
+      <p id="plansHelp">Vis, hvor hvert billede er taget. Vælg et billede eller en PDF.</p>
+      <ul class="plans" id="plans"></ul>
+      <label class="button file">Tilføj tegning<input class="lockable" id="planFile" type="file" accept="image/*,.pdf,application/pdf"></label>
+    </section>
+
+    <section class="block" aria-labelledby="signTitle">
+      <h2 id="signTitle">Underskrift</h2>
+      <p id="signInfo"></p>
+      <div class="row">
+        <button type="button" class="button lockable" id="sign"></button>
+        <button type="button" class="button lockable" id="unsign">Fjern underskrift</button>
+      </div>
+    </section>
+
+    <div class="row block">
+      <button type="button" class="button lockable" id="template">Brug som skabelon</button>
+      <button type="button" class="button lockable" id="backupOne">Gem sikkerhedskopi</button>
+      <button type="button" class="button danger lockable" id="deleteReport">Slet rapport</button>
     </div>
   </main>
 
   <footer class="bar" id="bar" hidden>
     <span id="count"></span>
-    <label class="iconButton" id="camera"><input class="picker" type="file" accept="image/*" capture="environment" aria-label="Tag billede"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg></label>
-    <label class="iconButton"><input class="picker" type="file" accept="image/*" multiple aria-label="Vælg billeder"><svg class="icon" aria-hidden="true"><use href="#i-images"/></svg></label>
+    <label class="iconButton" id="camera"><input class="picker lockable" type="file" accept="image/*" capture="environment" aria-label="Tag billede"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg></label>
+    <label class="iconButton"><input class="picker lockable" type="file" accept="image/*" multiple aria-label="Vælg billeder"><svg class="icon" aria-hidden="true"><use href="#i-images"/></svg></label>
     <button type="button" class="primary" id="make">Lav PDF</button>
   </footer>
 
   <div class="toast" id="toast" role="status" hidden><span></span><button type="button" hidden></button></div>
 
-  <dialog id="editor" aria-labelledby="editorTitle">
+  <dialog id="editor" class="full" aria-labelledby="editorTitle">
     <div class="editorTop">
       <h2 id="editorTitle"></h2>
+      <button type="button" class="tool" data-edit="delete" aria-label="Slet markering" hidden><svg class="icon"><use href="#i-trash"/></svg></button>
       <button type="button" class="tool" data-edit="turn" aria-label="Drej billedet"><svg class="icon"><use href="#i-turn"/></svg></button>
-      <button type="button" class="tool" data-edit="undo" aria-label="Fortryd seneste markering"><svg class="icon"><use href="#i-undo"/></svg></button>
+      <button type="button" class="tool" data-edit="undo" aria-label="Fortryd"><svg class="icon"><use href="#i-undo"/></svg></button>
       <button type="button" class="primary" data-close>Færdig</button>
     </div>
     <div class="stage"><canvas role="img"></canvas></div>
+    <p class="hint" data-edit="hint" role="status"></p>
     <input id="markText" type="text" maxlength="60" autocomplete="off" enterkeyhint="done" aria-label="Tekst til billedet" placeholder="Skriv, og tryk på billedet" hidden>
     <div class="editorTools">
       <button type="button" class="tool" data-tool="arrow"><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>Pil</button>
@@ -126,6 +153,8 @@
       <button type="button" class="tool" data-tool="pen"><svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg>Tegn</button>
       <button type="button" class="tool" data-tool="text"><svg class="icon" aria-hidden="true"><use href="#i-text"/></svg>Tekst</button>
       <button type="button" class="tool" data-tool="hide"><svg class="icon" aria-hidden="true"><use href="#i-hide"/></svg>Skjul</button>
+      <button type="button" class="tool" data-tool="crop"><svg class="icon" aria-hidden="true"><use href="#i-crop"/></svg>Beskær</button>
+      <button type="button" class="tool" data-tool="move"><svg class="icon" aria-hidden="true"><use href="#i-move"/></svg>Flyt</button>
       <span class="colors" role="group" aria-label="Farve">
         <button type="button" class="swatch" data-color="red" aria-label="Rød"></button>
         <button type="button" class="swatch" data-color="yellow" aria-label="Gul"></button>
@@ -134,9 +163,35 @@
     </div>
   </dialog>
 
+  <dialog id="planner" class="full" aria-label="Plantegning">
+    <div class="editorTop">
+      <input id="planName" type="text" maxlength="80" autocomplete="off" aria-label="Navn på tegningen">
+      <button type="button" class="tool" id="deletePlan" aria-label="Slet tegningen"><svg class="icon"><use href="#i-trash"/></svg></button>
+      <button type="button" class="primary" data-close>Færdig</button>
+    </div>
+    <div class="stage zoomable"><canvas role="img" aria-label="Plantegning med nåle"></canvas></div>
+    <p class="hint" id="planHint" role="status"></p>
+    <div class="planTools">
+      <select id="planPhoto" aria-label="Billede, der skal placeres"></select>
+      <button type="button" class="button" id="removePin">Fjern nål</button>
+    </div>
+  </dialog>
+
+  <dialog id="signer" aria-labelledby="signerTitle">
+    <h2 id="signerTitle">Underskriv rapporten</h2>
+    <label>Navn <input id="signName" type="text" maxlength="80" autocomplete="off"></label>
+    <canvas class="signature" aria-label="Felt til underskrift"></canvas>
+    <div class="row">
+      <button type="button" class="primary" id="signSave">Gem underskrift</button>
+      <button type="button" class="button" id="signClear">Ryd felt</button>
+      <button type="button" class="quiet" data-close>Annuller</button>
+    </div>
+  </dialog>
+
   <dialog id="done" aria-labelledby="doneTitle">
     <h2 id="doneTitle"></h2>
     <p id="doneInfo"></p>
+    <p class="note" id="doneNote" hidden></p>
     <button type="button" class="primary" id="share">Del eller gem</button>
     <a class="button" id="download">Hent fil</a>
     <button type="button" class="quiet" data-close>Luk</button>
@@ -153,6 +208,11 @@
         <button type="button" class="tool" data-act="remove"><svg class="icon"><use href="#i-trash"/></svg></button>
       </div>
       <textarea rows="3" maxlength="500" placeholder="Beskrivelse"></textarea>
+      <div class="extra">
+        <select data-act="status"><option value="">Ingen status</option><option value="ok">I orden</option><option value="fix">Mangel</option><option value="fixed">Udbedret</option></select>
+        <button type="button" class="button" data-act="pin" hidden></button>
+        <label class="button file" data-act="after" hidden>Tag efterbillede<input class="picker lockable" type="file" accept="image/*"></label>
+      </div>
     </li>
   </template>
 
@@ -163,6 +223,17 @@
       <button type="button" class="tool" data-act="back" aria-label="Flyt overskrift op"><svg class="icon"><use href="#i-back"/></svg></button>
       <button type="button" class="tool" data-act="forward" aria-label="Flyt overskrift ned"><svg class="icon"><use href="#i-forward"/></svg></button>
       <button type="button" class="tool" data-act="remove" aria-label="Fjern overskrift"><svg class="icon"><use href="#i-trash"/></svg></button>
+    </li>
+  </template>
+
+  <template id="wantedCard">
+    <li class="section wanted">
+      <label class="iconButton"><input class="picker lockable" type="file" accept="image/*"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg></label>
+      <input type="text" maxlength="500" autocomplete="off" aria-label="Planlagt billede" placeholder="Hvad skal billedet vise?">
+      <button type="button" class="tool grip" data-act="grip" tabindex="-1" aria-hidden="true"><svg class="icon"><use href="#i-grip"/></svg></button>
+      <button type="button" class="tool" data-act="back" aria-label="Flyt planlagt billede op"><svg class="icon"><use href="#i-back"/></svg></button>
+      <button type="button" class="tool" data-act="forward" aria-label="Flyt planlagt billede ned"><svg class="icon"><use href="#i-forward"/></svg></button>
+      <button type="button" class="tool" data-act="remove" aria-label="Fjern planlagt billede"><svg class="icon"><use href="#i-trash"/></svg></button>
     </li>
   </template>
 

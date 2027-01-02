@@ -53,9 +53,21 @@ export function newReport() {
     title: '', place: '', client: '', caseNo: '', author, notes: '',
     date: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`,
     perPage: 4, editable: true, showTime: true, showGps: false,
-    items: [], // { id, description, taken, gps, turn, marks } eller { id, heading }
+    plans: [], // { id, name }. Selve tegningen ligger sammen med billederne.
+    signature: null, // { name, at, ratio, strokes, stale }
+    // Billede: { id, description, status, after, pin, taken, gps, turn, marks }
+    // Overskrift: { id, heading }. Planlagt billede: { id, wanted }.
+    items: [],
   };
 }
+
+export const isHeading = (item) => 'heading' in item;
+export const isWanted = (item) => 'wanted' in item;
+export const isPhoto = (item) => !isHeading(item) && !isWanted(item);
+export const photosOf = (report) => report.items.filter(isPhoto);
+
+// Rapporter fra tidligere versioner mangler de nyeste felter.
+const upgrade = (report) => report && { plans: [], signature: null, ...report };
 
 async function transact(stores, mode, run, retry = true) {
   try {
@@ -76,23 +88,23 @@ async function transact(stores, mode, run, retry = true) {
 
 const clean = ({ items, ...rest }) => ({
   ...rest,
-  items: items.map((item) => ('heading' in item
-    ? { id: item.id, heading: item.heading }
-    : {
-      id: item.id, description: item.description, taken: item.taken, gps: item.gps,
-      turn: item.turn ?? 0, marks: item.marks ?? [],
-    })),
+  items: items.map((item) => {
+    if (isHeading(item)) return { id: item.id, heading: item.heading };
+    if (isWanted(item)) return { id: item.id, wanted: item.wanted };
+    const { id, description, status = '', after = false, pin = null, taken, gps, turn = 0, marks = [] } = item;
+    return { id, description, status, after, pin, taken, gps, turn, marks };
+  }),
 });
 const toBlob = (data) => data && new Blob([data], { type: 'image/jpeg' });
 
 export const listReports = () => transact(['reports'], 'readonly', (tx) => {
   const all = tx.objectStore('reports').getAll();
-  return () => all.result.sort((a, b) => b.updated - a.updated);
+  return () => all.result.map(upgrade).sort((a, b) => b.updated - a.updated);
 });
 
 export const getReport = (id) => transact(['reports'], 'readonly', (tx) => {
   const report = tx.objectStore('reports').get(id);
-  return () => report.result;
+  return () => upgrade(report.result);
 });
 
 export const getThumbs = (ids) => transact(['thumbs'], 'readonly', (tx) => {
@@ -145,9 +157,9 @@ export function removeImage(report, id) {
   });
 }
 
-export const deleteReport = ({ id, items }) => transact(['reports', 'images', 'thumbs'], 'readwrite', (tx) => {
+export const deleteReport = ({ id, items, plans }) => transact(['reports', 'images', 'thumbs'], 'readwrite', (tx) => {
   tx.objectStore('reports').delete(id);
-  for (const item of items) {
+  for (const item of [...items, ...plans]) {
     tx.objectStore('images').delete(item.id);
     tx.objectStore('thumbs').delete(item.id);
   }
